@@ -1,4 +1,4 @@
-bundle-version: v0.1.0
+bundle-version: v0.1.1
 bundle-description: |
   Initial versioned release of the Fitness App microservices platform.
 configserver: v0.1.0
