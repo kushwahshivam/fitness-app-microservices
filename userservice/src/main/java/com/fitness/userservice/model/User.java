@@ -17,6 +17,7 @@ public class User {
     @GeneratedValue(strategy = GenerationType.UUID)
     private String id;
 
+    @Column(name = "keycloak_id", unique = true, nullable = false)
     private String keycloakId;
 
     @Column(unique = true, nullable = false)

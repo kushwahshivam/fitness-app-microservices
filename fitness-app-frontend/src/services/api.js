@@ -1,27 +1,29 @@
 import axios from "axios";
 
-const API_URL = 'http://localhost:8080/api';
+const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:8080/api';
 
 const api = axios.create({
-    baseURL:API_URL
+  baseURL: API_URL,
+  timeout: 10000,
 });
 
 api.interceptors.request.use((config) => {
-    const userId = localStorage.getItem('userId');
-    const token = localStorage.getItem('token');
+  const userId = localStorage.getItem('userId');
+  const token = localStorage.getItem('token');
 
-    if (token) {
-        config.headers['Authorization'] = `Bearer ${token}`;
-    }
+  if (token) {
+    config.headers['Authorization'] = `Bearer ${token}`;
+  }
 
-    if (userId) {
-        config.headers['X-User-ID'] = userId;
-    }
-    return config;
-}
-);
-
+  if (userId) {
+    config.headers['X-User-ID'] = userId;
+  }
+  return config;
+});
 
 export const getActivities = () => api.get('/activities');
+export const getActivityById = (id) => api.get(`/activities/${id}`);
 export const addActivity = (activity) => api.post('/activities', activity);
 export const getActivityDetail = (id) => api.get(`/recommendations/activity/${id}`);
+
+export default api;

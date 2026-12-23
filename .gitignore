@@ -1,1 +1,29 @@
+# IDEs
 .idea/
+*.iml
+*.iws
+*.ipr
+.vscode/
+.settings/
+.classpath
+.project
+
+# Maven build artifacts
+**/target/
+target/
+pom.xml.tag
+pom.xml.releaseBackup
+pom.xml.versionsBackup
+
+# Node & Frontend
+**/node_modules/
+fitness-app-frontend/dist/
+.eslintcache
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Environment and Secrets
+*.env
+*.local

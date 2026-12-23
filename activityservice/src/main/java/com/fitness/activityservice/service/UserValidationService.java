@@ -1,4 +1,4 @@
-package com.fitness.activityservice.sevice;
+package com.fitness.activityservice.service;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
