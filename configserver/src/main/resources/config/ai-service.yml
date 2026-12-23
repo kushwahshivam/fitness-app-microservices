@@ -1,21 +1,21 @@
+server:
+  port: 8083
+
 spring:
   rabbitmq:
-    host: localhost
-    port: 5672
-    username: guest
-    password: guest
+    host: ${RABBITMQ_HOST:localhost}
+    port: ${RABBITMQ_PORT:5672}
+    username: ${RABBITMQ_USER:guest}
+    password: ${RABBITMQ_PASSWORD:guest}
 
   mongodb:
     database: fitnessrecommendation
-    uri: mongodb://localhost:27017/fitnessrecommendation
+    uri: ${MONGODB_URI:mongodb://localhost:27017/fitnessrecommendation}
 
 eureka:
   client:
     service-url:
-      defaultZone: http://localhost:8761/eureka/
-
-server:
-  port: 8083
+      defaultZone: ${EUREKA_SERVER_URL:http://localhost:8761/eureka/}
 
 rabbitmq:
   exchange:
@@ -27,5 +27,6 @@ rabbitmq:
 
 gemini:
   api:
-    url: ${GEMINI_API_URL}
-    key: ${GEMINI_API_KEY}
+    url: ${GEMINI_API_URL:https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key=}
+    key: ${GEMINI_API_KEY:default_key}
+  model: ${GEMINI_MODEL:gemini-2.5-flash}

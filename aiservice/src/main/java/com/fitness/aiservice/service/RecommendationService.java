@@ -2,9 +2,7 @@ package com.fitness.aiservice.service;
 
 import com.fitness.aiservice.model.Recommendation;
 import com.fitness.aiservice.repository.RecommendationRepository;
-import lombok.AllArgsConstructor;
 import lombok.RequiredArgsConstructor;
-import org.jspecify.annotations.Nullable;
 import org.springframework.stereotype.Service;
 
 import java.util.List;
@@ -14,13 +12,13 @@ import java.util.List;
 public class RecommendationService {
     private final RecommendationRepository recommendationRepository;
 
-
     public List<Recommendation> getUserRecommendations(String userId) {
-       return recommendationRepository.findByUserId(userId);
+        return recommendationRepository.findByUserId(userId);
     }
 
-    public Recommendation getActivityRecommendation(String activityId) {
+    public Recommendation getActivityRecommendationForUser(String activityId, String userId) {
         return recommendationRepository.findByActivityId(activityId)
-                .orElseThrow(()-> new RuntimeException("No recommendation found for activityId: " + activityId));
+                .filter(recommendation -> userId.equals(recommendation.getUserId()))
+                .orElseThrow(() -> new RuntimeException("No recommendation found or access denied for activityId: " + activityId));
     }
 }

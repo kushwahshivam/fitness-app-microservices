@@ -34,12 +34,14 @@ const ActivityForm = ({ onActivityAdded }) => {
   });
   const [loading, setLoading] = useState(false);
   const [success, setSuccess] = useState(false);
+  const [errorMessage, setErrorMessage] = useState('');
 
   const handleSubmit = async (e) => {
     e.preventDefault();
     if (!activity.duration || !activity.caloriesBurned) return;
 
     setLoading(true);
+    setErrorMessage('');
     try {
       await addActivity(activity);
       setSuccess(true);
@@ -53,6 +55,7 @@ const ActivityForm = ({ onActivityAdded }) => {
       onActivityAdded();
     } catch (error) {
       console.error(error);
+      setErrorMessage(error.response?.data?.message || 'Failed to log workout. Please try again.');
     } finally {
       setLoading(false);
     }
@@ -191,6 +194,28 @@ const ActivityForm = ({ onActivityAdded }) => {
           }}
         >
           Activity logged successfully!
+        </Alert>
+      </Snackbar>
+
+      {/* Error Snackbar */}
+      <Snackbar
+        open={Boolean(errorMessage)}
+        autoHideDuration={4000}
+        onClose={() => setErrorMessage('')}
+        anchorOrigin={{ vertical: 'bottom', horizontal: 'center' }}
+      >
+        <Alert
+          onClose={() => setErrorMessage('')}
+          severity="error"
+          sx={{
+            borderRadius: '12px',
+            background: 'rgba(239, 68, 68, 0.15)',
+            border: '1px solid rgba(239, 68, 68, 0.3)',
+            color: '#F87171',
+            backdropFilter: 'blur(10px)',
+          }}
+        >
+          {errorMessage}
         </Alert>
       </Snackbar>
     </>

@@ -1,6 +1,5 @@
 package com.fitness.aiservice.model;
 
-import com.fitness.aiservice.dto.ActivityType;
 import lombok.Data;
 import org.springframework.data.annotation.CreatedDate;
 import org.springframework.data.annotation.Id;
