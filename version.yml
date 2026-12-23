@@ -1,0 +1,10 @@
+bundle-version: v0.1.0
+bundle-description: |
+  Initial versioned release of the Fitness App microservices platform.
+configserver: v0.1.0
+eureka: v0.1.0
+gateway: v0.1.0
+userservice: v0.1.0
+activityservice: v0.1.0
+aiservice: v0.1.0
+fitness-app-frontend: v0.1.0
