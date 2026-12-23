@@ -1,0 +1,187 @@
+name: Version & Release
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - version.yml
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  read-versions:
+    runs-on: ubuntu-latest
+    outputs:
+      bundle-version: ${{ steps.parse.outputs.bundle-version }}
+      bundle-description: ${{ steps.parse.outputs.bundle-description }}
+      configserver: ${{ steps.parse.outputs.configserver }}
+      eureka: ${{ steps.parse.outputs.eureka }}
+      gateway: ${{ steps.parse.outputs.gateway }}
+      userservice: ${{ steps.parse.outputs.userservice }}
+      activityservice: ${{ steps.parse.outputs.activityservice }}
+      aiservice: ${{ steps.parse.outputs.aiservice }}
+      fitness-app-frontend: ${{ steps.parse.outputs.fitness-app-frontend }}
+      tag-exists: ${{ steps.check-tag.outputs.exists }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Parse version.yml
+        id: parse
+        run: |
+          BUNDLE_VERSION=$(yq '.["bundle-version"]' version.yml)
+          echo "bundle-version=$BUNDLE_VERSION" >> "$GITHUB_OUTPUT"
+
+          {
+            echo "bundle-description<<EOF"
+            yq '.["bundle-description"]' version.yml
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+          for svc in configserver eureka gateway userservice activityservice aiservice fitness-app-frontend; do
+            ver=$(yq ".[\"$svc\"]" version.yml)
+            if [ "$ver" = "null" ] || [ -z "$ver" ]; then
+              echo "::error::Missing version for service: $svc"
+              exit 1
+            fi
+            echo "$svc=$ver" >> "$GITHUB_OUTPUT"
+          done
+
+      - name: Check if bundle tag already exists
+        id: check-tag
+        env:
+          TAG: ${{ steps.parse.outputs.bundle-version }}
+        run: |
+          if git rev-parse "refs/tags/$TAG" >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::Tag $TAG already exists."
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  build-backend:
+    needs: read-versions
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        service:
+          - configserver
+          - eureka
+          - gateway
+          - userservice
+          - activityservice
+          - aiservice
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+
+      - name: Set version and build ${{ matrix.service }}
+        working-directory: ${{ matrix.service }}
+        env:
+          RAW_VERSION: ${{ needs.read-versions.outputs[matrix.service] }}
+        run: |
+          VERSION="${RAW_VERSION#v}"
+          chmod +x mvnw
+          ./mvnw versions:set -DnewVersion="$VERSION" -DgenerateBackupPoms=false -q
+          ./mvnw package -DskipTests -B
+
+      - name: Upload JAR artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.service }}-${{ needs.read-versions.outputs[matrix.service] }}
+          path: ${{ matrix.service }}/target/*.jar
+          if-no-files-found: error
+
+  build-frontend:
+    needs: read-versions
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: fitness-app-frontend/package-lock.json
+
+      - name: Set version and build frontend
+        working-directory: fitness-app-frontend
+        env:
+          RAW_VERSION: ${{ needs.read-versions.outputs.fitness-app-frontend }}
+        run: |
+          VERSION="${RAW_VERSION#v}"
+          npm ci
+          npm version "$VERSION" --no-git-tag-version --allow-same-version
+          npm run build
+
+      - name: Upload frontend dist artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: fitness-app-frontend-${{ needs.read-versions.outputs.fitness-app-frontend }}
+          path: fitness-app-frontend/dist
+
+  release:
+    needs: [read-versions, build-backend, build-frontend]
+    if: needs.read-versions.outputs.tag-exists == 'false'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Create release notes
+        env:
+          DESC: ${{ needs.read-versions.outputs.bundle-description }}
+          V_CONFIG: ${{ needs.read-versions.outputs.configserver }}
+          V_EUREKA: ${{ needs.read-versions.outputs.eureka }}
+          V_GATEWAY: ${{ needs.read-versions.outputs.gateway }}
+          V_USER: ${{ needs.read-versions.outputs.userservice }}
+          V_ACTIVITY: ${{ needs.read-versions.outputs.activityservice }}
+          V_AI: ${{ needs.read-versions.outputs.aiservice }}
+          V_FRONTEND: ${{ needs.read-versions.outputs.fitness-app-frontend }}
+        run: |
+          cat <<EOF > release-notes.md
+          $DESC
+
+          ### Service Versions
+          | Service | Version |
+          | --- | --- |
+          | configserver | \`$V_CONFIG\` |
+          | eureka | \`$V_EUREKA\` |
+          | gateway | \`$V_GATEWAY\` |
+          | userservice | \`$V_USER\` |
+          | activityservice | \`$V_ACTIVITY\` |
+          | aiservice | \`$V_AI\` |
+          | fitness-app-frontend | \`$V_FRONTEND\` |
+          EOF
+
+      - name: Tag and create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.read-versions.outputs.bundle-version }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "$TAG" -m "Release $TAG"
+          git push origin "$TAG"
+
+          PRERELEASE_FLAG=""
+          if echo "$TAG" | grep -qE '-(alpha|beta|rc)'; then
+            PRERELEASE_FLAG="--prerelease"
+          fi
+
+          gh release create "$TAG" --title "$TAG" --notes-file release-notes.md $PRERELEASE_FLAG
