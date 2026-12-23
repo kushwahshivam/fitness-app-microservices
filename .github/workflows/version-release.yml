@@ -7,9 +7,16 @@ on:
     paths:
       - version.yml
   workflow_dispatch:
+    inputs:
+      force_rebuild:
+        description: 'Rebuild and push all services even if their version tag already exists'
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: write
+  packages: write
 
 jobs:
   read-versions:
@@ -17,6 +24,8 @@ jobs:
     outputs:
       bundle-version: ${{ steps.parse.outputs.bundle-version }}
       bundle-description: ${{ steps.parse.outputs.bundle-description }}
+      bundle-tag-exists: ${{ steps.parse.outputs.bundle-tag-exists }}
+      repo-lower: ${{ steps.parse.outputs.repo-lower }}
       configserver: ${{ steps.parse.outputs.configserver }}
       eureka: ${{ steps.parse.outputs.eureka }}
       gateway: ${{ steps.parse.outputs.gateway }}
@@ -24,17 +33,31 @@ jobs:
       activityservice: ${{ steps.parse.outputs.activityservice }}
       aiservice: ${{ steps.parse.outputs.aiservice }}
       fitness-app-frontend: ${{ steps.parse.outputs.fitness-app-frontend }}
-      tag-exists: ${{ steps.check-tag.outputs.exists }}
+      changed-backend-services: ${{ steps.parse.outputs.changed-backend-services }}
+      has-backend-changes: ${{ steps.parse.outputs.has-backend-changes }}
+      frontend-changed: ${{ steps.parse.outputs.frontend-changed }}
+      changed-services: ${{ steps.parse.outputs.changed-services }}
+      has-service-changes: ${{ steps.parse.outputs.has-service-changes }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
-      - name: Parse version.yml
+      - name: Parse version.yml and detect changed services
         id: parse
+        env:
+          FORCE_REBUILD: ${{ inputs.force_rebuild || 'false' }}
+          REPO_NAME: ${{ github.repository }}
         run: |
+          REPO_LOWER=$(echo "$REPO_NAME" | tr '[:upper:]' '[:lower:]')
+          echo "repo-lower=$REPO_LOWER" >> "$GITHUB_OUTPUT"
+
           BUNDLE_VERSION=$(yq '.["bundle-version"]' version.yml)
+          if [ -z "$BUNDLE_VERSION" ] || [ "$BUNDLE_VERSION" = "null" ]; then
+            echo "::error::Missing bundle-version in version.yml"
+            exit 1
+          fi
           echo "bundle-version=$BUNDLE_VERSION" >> "$GITHUB_OUTPUT"
 
           {
@@ -43,40 +66,74 @@ jobs:
             echo "EOF"
           } >> "$GITHUB_OUTPUT"
 
-          for svc in configserver eureka gateway userservice activityservice aiservice fitness-app-frontend; do
+          if git rev-parse "refs/tags/$BUNDLE_VERSION" >/dev/null 2>&1; then
+            echo "bundle-tag-exists=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::Bundle tag $BUNDLE_VERSION already exists."
+          else
+            echo "bundle-tag-exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+          BACKEND_CHANGED="[]"
+          CHANGED_ALL="[]"
+
+          for svc in configserver eureka gateway userservice activityservice aiservice; do
             ver=$(yq ".[\"$svc\"]" version.yml)
             if [ "$ver" = "null" ] || [ -z "$ver" ]; then
               echo "::error::Missing version for service: $svc"
               exit 1
             fi
             echo "$svc=$ver" >> "$GITHUB_OUTPUT"
+
+            TAG_NAME="${svc}/${ver}"
+            if [ "$FORCE_REBUILD" = "true" ] || ! git rev-parse "refs/tags/$TAG_NAME" >/dev/null 2>&1; then
+              BACKEND_CHANGED=$(jq -c --arg s "$svc" '. + [$s]' <<< "$BACKEND_CHANGED")
+              CHANGED_ALL=$(jq -c --arg s "$svc" '. + [$s]' <<< "$CHANGED_ALL")
+              echo "::notice::Building $svc ($ver)"
+            else
+              echo "::notice::Skipping $svc ($ver) — tag $TAG_NAME already exists"
+            fi
           done
 
-      - name: Check if bundle tag already exists
-        id: check-tag
-        env:
-          TAG: ${{ steps.parse.outputs.bundle-version }}
-        run: |
-          if git rev-parse "refs/tags/$TAG" >/dev/null 2>&1; then
-            echo "exists=true" >> "$GITHUB_OUTPUT"
-            echo "::notice::Tag $TAG already exists."
-          else
-            echo "exists=false" >> "$GITHUB_OUTPUT"
+          FRONTEND_VER=$(yq '.["fitness-app-frontend"]' version.yml)
+          if [ "$FRONTEND_VER" = "null" ] || [ -z "$FRONTEND_VER" ]; then
+            echo "::error::Missing version for service: fitness-app-frontend"
+            exit 1
           fi
+          echo "fitness-app-frontend=$FRONTEND_VER" >> "$GITHUB_OUTPUT"
+
+          FRONTEND_TAG="fitness-app-frontend/${FRONTEND_VER}"
+          if [ "$FORCE_REBUILD" = "true" ] || ! git rev-parse "refs/tags/$FRONTEND_TAG" >/dev/null 2>&1; then
+            echo "frontend-changed=true" >> "$GITHUB_OUTPUT"
+            CHANGED_ALL=$(jq -c '. + ["fitness-app-frontend"]' <<< "$CHANGED_ALL")
+            echo "::notice::Building fitness-app-frontend ($FRONTEND_VER)"
+          else
+            echo "frontend-changed=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Skipping fitness-app-frontend ($FRONTEND_VER) — tag $FRONTEND_TAG already exists"
+          fi
+
+          if [ "$BACKEND_CHANGED" = "[]" ]; then
+            echo "has-backend-changes=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "has-backend-changes=true" >> "$GITHUB_OUTPUT"
+          fi
+
+          if [ "$CHANGED_ALL" = "[]" ]; then
+            echo "has-service-changes=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "has-service-changes=true" >> "$GITHUB_OUTPUT"
+          fi
+
+          echo "changed-backend-services=$BACKEND_CHANGED" >> "$GITHUB_OUTPUT"
+          echo "changed-services=$CHANGED_ALL" >> "$GITHUB_OUTPUT"
 
   build-backend:
     needs: read-versions
+    if: needs.read-versions.outputs.has-backend-changes == 'true'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        service:
-          - configserver
-          - eureka
-          - gateway
-          - userservice
-          - activityservice
-          - aiservice
+        service: ${{ fromJSON(needs.read-versions.outputs.changed-backend-services) }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -88,7 +145,7 @@ jobs:
           java-version: '21'
           cache: maven
 
-      - name: Set version and build ${{ matrix.service }}
+      - name: Set version and build ${{ matrix.service }} JAR
         working-directory: ${{ matrix.service }}
         env:
           RAW_VERSION: ${{ needs.read-versions.outputs[matrix.service] }}
@@ -105,8 +162,53 @@ jobs:
           path: ${{ matrix.service }}/target/*.jar
           if-no-files-found: error
 
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Prepare Docker image metadata
+        id: meta
+        env:
+          RAW_VERSION: ${{ needs.read-versions.outputs[matrix.service] }}
+          REPO_LOWER: ${{ needs.read-versions.outputs.repo-lower }}
+          SERVICE: ${{ matrix.service }}
+        run: |
+          APP_VERSION="${RAW_VERSION#v}"
+          IMAGE="ghcr.io/${REPO_LOWER}/${SERVICE}"
+          echo "app-version=$APP_VERSION" >> "$GITHUB_OUTPUT"
+          {
+            echo "tags<<EOF"
+            echo "${IMAGE}:${RAW_VERSION}"
+            if ! echo "$RAW_VERSION" | grep -qE '-(alpha|beta|rc)'; then
+              echo "${IMAGE}:latest"
+            fi
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Build and push ${{ matrix.service }} Docker image
+        uses: docker/build-push-action@v6
+        with:
+          context: ./${{ matrix.service }}
+          file: ./${{ matrix.service }}/Dockerfile
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          build-args: |
+            APP_VERSION=${{ steps.meta.outputs.app-version }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.version=${{ needs.read-versions.outputs[matrix.service] }}
+          cache-from: type=gha,scope=${{ matrix.service }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.service }}
+
   build-frontend:
     needs: read-versions
+    if: needs.read-versions.outputs.frontend-changed == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -135,49 +237,118 @@ jobs:
           name: fitness-app-frontend-${{ needs.read-versions.outputs.fitness-app-frontend }}
           path: fitness-app-frontend/dist
 
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Prepare frontend Docker image metadata
+        id: meta
+        env:
+          RAW_VERSION: ${{ needs.read-versions.outputs.fitness-app-frontend }}
+          REPO_LOWER: ${{ needs.read-versions.outputs.repo-lower }}
+        run: |
+          APP_VERSION="${RAW_VERSION#v}"
+          IMAGE="ghcr.io/${REPO_LOWER}/fitness-app-frontend"
+          echo "app-version=$APP_VERSION" >> "$GITHUB_OUTPUT"
+          {
+            echo "tags<<EOF"
+            echo "${IMAGE}:${RAW_VERSION}"
+            if ! echo "$RAW_VERSION" | grep -qE '-(alpha|beta|rc)'; then
+              echo "${IMAGE}:latest"
+            fi
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Build and push frontend Docker image
+        uses: docker/build-push-action@v6
+        with:
+          context: ./fitness-app-frontend
+          file: ./fitness-app-frontend/Dockerfile
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          build-args: |
+            APP_VERSION=${{ steps.meta.outputs.app-version }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.version=${{ needs.read-versions.outputs.fitness-app-frontend }}
+          cache-from: type=gha,scope=fitness-app-frontend
+          cache-to: type=gha,mode=max,scope=fitness-app-frontend
+
   release:
     needs: [read-versions, build-backend, build-frontend]
-    if: needs.read-versions.outputs.tag-exists == 'false'
+    if: |
+      always() &&
+      !cancelled() &&
+      needs.read-versions.result == 'success' &&
+      (needs.build-backend.result == 'success' || needs.build-backend.result == 'skipped') &&
+      (needs.build-frontend.result == 'success' || needs.build-frontend.result == 'skipped') &&
+      (needs.read-versions.outputs.bundle-tag-exists == 'false' || needs.read-versions.outputs.has-service-changes == 'true')
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
-      - name: Create release notes
+      - name: Create and push per-service Git tags
         env:
-          DESC: ${{ needs.read-versions.outputs.bundle-description }}
-          V_CONFIG: ${{ needs.read-versions.outputs.configserver }}
-          V_EUREKA: ${{ needs.read-versions.outputs.eureka }}
-          V_GATEWAY: ${{ needs.read-versions.outputs.gateway }}
-          V_USER: ${{ needs.read-versions.outputs.userservice }}
-          V_ACTIVITY: ${{ needs.read-versions.outputs.activityservice }}
-          V_AI: ${{ needs.read-versions.outputs.aiservice }}
-          V_FRONTEND: ${{ needs.read-versions.outputs.fitness-app-frontend }}
+          CHANGED_JSON: ${{ needs.read-versions.outputs.changed-services }}
         run: |
-          cat <<EOF > release-notes.md
-          $DESC
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-          ### Service Versions
-          | Service | Version |
-          | --- | --- |
-          | configserver | \`$V_CONFIG\` |
-          | eureka | \`$V_EUREKA\` |
-          | gateway | \`$V_GATEWAY\` |
-          | userservice | \`$V_USER\` |
-          | activityservice | \`$V_ACTIVITY\` |
-          | aiservice | \`$V_AI\` |
-          | fitness-app-frontend | \`$V_FRONTEND\` |
-          EOF
+          TAGS_TO_PUSH=""
+          for svc in $(jq -r '.[]' <<< "$CHANGED_JSON"); do
+            ver=$(yq ".[\"$svc\"]" version.yml)
+            tag="${svc}/${ver}"
+            if git rev-parse "refs/tags/$tag" >/dev/null 2>&1; then
+              echo "::notice::Service tag $tag already exists, skipping."
+            else
+              git tag -a "$tag" -m "Release $svc $ver"
+              TAGS_TO_PUSH="$TAGS_TO_PUSH $tag"
+            fi
+          done
 
-      - name: Tag and create GitHub Release
+          if [ -n "$TAGS_TO_PUSH" ]; then
+            git push origin $TAGS_TO_PUSH
+          fi
+
+      - name: Create bundle tag and GitHub Release
+        if: needs.read-versions.outputs.bundle-tag-exists == 'false'
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.read-versions.outputs.bundle-version }}
+          DESC: ${{ needs.read-versions.outputs.bundle-description }}
+          REPO_LOWER: ${{ needs.read-versions.outputs.repo-lower }}
+          CHANGED_JSON: ${{ needs.read-versions.outputs.changed-services }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git tag -a "$TAG" -m "Release $TAG"
           git push origin "$TAG"
+
+          {
+            echo "$DESC"
+            echo ""
+            echo "### Service Versions & Docker Images"
+            echo "| Service | Version | Status | Docker Image |"
+            echo "| --- | --- | --- | --- |"
+            for svc in configserver eureka gateway userservice activityservice aiservice fitness-app-frontend; do
+              ver=$(yq ".[\"$svc\"]" version.yml)
+              if jq -e --arg s "$svc" 'index($s) != null' <<< "$CHANGED_JSON" >/dev/null; then
+                status="Updated"
+              else
+                status="Unchanged"
+              fi
+              echo "| $svc | \`$ver\` | $status | \`ghcr.io/${REPO_LOWER}/${svc}:${ver}\` |"
+            done
+          } > release-notes.md
 
           PRERELEASE_FLAG=""
           if echo "$TAG" | grep -qE '-(alpha|beta|rc)'; then
